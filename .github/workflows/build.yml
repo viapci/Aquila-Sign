@@ -32,6 +32,14 @@ jobs:
         working-directory: proj
         run: bash scripts/fetch_zsign.sh
 
+      - name: Remove non-iOS files from zsign
+        continue-on-error: true
+        working-directory: proj
+        run: |
+          find Sources/ZSignCore -name 'iowin32.*' -delete
+          find Sources/ZSignCore \( -name 'minizip.c' -o -name 'miniunz.c' \) -delete
+          ls Sources/ZSignCore/third-party/minizip || true
+
       - name: Build OpenSSL for iOS
         continue-on-error: true
         run: |
@@ -58,7 +66,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             HEADER_SEARCH_PATHS="\$(SRCROOT)/Sources/ZSignCore/** $OSSL/include" \
             LIBRARY_SEARCH_PATHS="$OSSL/lib" \
-            OTHER_LDFLAGS="-lssl -lcrypto" \
+            OTHER_LDFLAGS="-lssl -lcrypto -lz" \
             build 2>&1 | tee ../signed-build.log
 
       - name: Show signing errors
