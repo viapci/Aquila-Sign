@@ -5,25 +5,76 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: macos-latest
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
 
       - name: Unzip project
         run: unzip -o AquilaSign.zip -d proj
 
+      - name: Apply overrides
+        run: |
+          if [ -d overrides ]; then cp -R overrides/. proj/; fi
+
       - name: Install XcodeGen
         run: brew install xcodegen
 
-      - name: Generate Xcode project
+      - name: Fetch zsign
+        continue-on-error: true
         working-directory: proj
-        run: xcodegen generate
+        run: bash scripts/fetch_zsign.sh
 
-      - name: Build (unsigned)
+      - name: Build OpenSSL for iOS
+        continue-on-error: true
+        run: |
+          curl -L https://github.com/openssl/openssl/releases/download/openssl-3.3.2/openssl-3.3.2.tar.gz -o openssl.tar.gz
+          tar xzf openssl.tar.gz
+          cd openssl-3.3.2
+          export CROSS_TOP="$(xcrun --sdk iphoneos --show-sdk-platform-path)/Developer"
+          export CROSS_SDK="$(basename "$(xcrun --sdk iphoneos --show-sdk-path)")"
+          ./Configure ios64-xcrun no-shared no-tests no-apps \
+            --prefix="$GITHUB_WORKSPACE/openssl-ios" -mios-version-min=16.0
+          make -j"$(sysctl -n hw.ncpu)" build_libs
+          make install_dev
+
+      - name: Build with signing core
+        id: signed
+        continue-on-error: true
         working-directory: proj
         run: |
+          set -o pipefail
+          xcodegen generate
+          OSSL="$GITHUB_WORKSPACE/openssl-ios"
+          xcodebuild -project AquilaSign.xcodeproj -scheme AquilaSign \
+            -configuration Release -sdk iphoneos -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            HEADER_SEARCH_PATHS="\$(SRCROOT)/Sources/ZSignCore/** $OSSL/include" \
+            LIBRARY_SEARCH_PATHS="$OSSL/lib" \
+            OTHER_LDFLAGS="-lssl -lcrypto" \
+            build 2>&1 | tee ../signed-build.log
+
+      - name: Show signing errors
+        if: steps.signed.outcome == 'failure'
+        run: |
+          echo "### Signing build failed. Paste these errors to Claude:" >> $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY
+          grep -E "error:|fatal error" signed-build.log | head -30 >> $GITHUB_STEP_SUMMARY || true
+          echo '```' >> $GITHUB_STEP_SUMMARY
+
+      - name: Fallback build without signing core
+        if: steps.signed.outcome == 'failure'
+        working-directory: proj
+        run: |
+          rm -rf build Sources/ZSignCore AquilaSign.xcodeproj
+          xcodegen generate
           xcodebuild -project AquilaSign.xcodeproj -scheme AquilaSign \
             -configuration Release -sdk iphoneos -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
@@ -36,7 +87,17 @@ jobs:
           cp -R build/Build/Products/Release-iphoneos/AquilaSign.app Payload/
           zip -qry AquilaSign.ipa Payload
 
-      - uses: actions/upload-artifact@v4
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
         with:
-          name: AquilaSign-ipa
-          path: proj/AquilaSign.ipa
+          tag_name: build-${{ github.run_number }}
+          name: Aquila Sign build ${{ github.run_number }}
+          prerelease: true
+          files: proj/AquilaSign.ipa
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-log
+          path: signed-build.log
+          if-no-files-found: ignore
