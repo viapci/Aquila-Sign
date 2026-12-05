@@ -1,0 +1,42 @@
+name: Build IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unzip project
+        run: unzip -o AquilaSign.zip -d proj
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: proj
+        run: xcodegen generate
+
+      - name: Build (unsigned)
+        working-directory: proj
+        run: |
+          xcodebuild -project AquilaSign.xcodeproj -scheme AquilaSign \
+            -configuration Release -sdk iphoneos -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package IPA
+        working-directory: proj
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/AquilaSign.app Payload/
+          zip -qry AquilaSign.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AquilaSign-ipa
+          path: proj/AquilaSign.ipa
